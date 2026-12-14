@@ -8,10 +8,12 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Socialite\Contracts\Factory as SocialiteFactory;
 use Misakstvanu\ZssoClient\Console\DoctorCommand;
+use Misakstvanu\ZssoClient\Contracts\SyncsSsoUser;
 use Misakstvanu\ZssoClient\Events\WebhookReceived;
 use Misakstvanu\ZssoClient\Http\Middleware\EnsureSilentLoginAttempted;
 use Misakstvanu\ZssoClient\Http\Middleware\VerifyIntegrationToken;
 use Misakstvanu\ZssoClient\Socialite\ZssoProvider;
+use Misakstvanu\ZssoClient\Webhooks\SyncUserFromWebhook;
 use Misakstvanu\ZssoClient\Webhooks\WebhookRegistry;
 
 class ZssoClientServiceProvider extends ServiceProvider
@@ -89,6 +91,15 @@ class ZssoClientServiceProvider extends ServiceProvider
 
         Event::listen(WebhookReceived::class, function (WebhookReceived $event) use ($app): void {
             $app->make(WebhookRegistry::class)->dispatch($event->envelope);
+        });
+
+        // An app binds `SyncsSsoUser` from its own provider, which may boot
+        // after this one, so the binding is looked for once every provider
+        // has booted. Without one the webhook stays unhandled (`202`).
+        $app->booted(function () use ($app): void {
+            if ($app->bound(SyncsSsoUser::class)) {
+                $app->make(WebhookRegistry::class)->listen(SyncUserFromWebhook::TYPE, SyncUserFromWebhook::class);
+            }
         });
     }
 

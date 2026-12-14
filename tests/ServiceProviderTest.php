@@ -19,7 +19,7 @@ it('boots and merges the package config', function () {
         ->and(config('zsso.webhook_path'))->toBe('/api/integration/v1/webhooks')
         ->and(config('zsso.cache_ttl'))->toBe(3600)
         ->and(array_keys(config('zsso')))->toBe([
-            'server_url', 'client_id', 'client_secret', 'app_slug', 'scopes',
+            'server_url', 'client_id', 'client_secret', 'app_slug', 'server_slug', 'scopes',
             'redirect_path', 'post_login_path', 'post_logout_path', 'login_path',
             'silent_login', 'apps', 'webhook_path', 'cache_ttl',
         ]);

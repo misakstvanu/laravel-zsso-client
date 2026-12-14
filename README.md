@@ -16,7 +16,9 @@ Every step has its own section below; this is the order they have to happen in.
 2. **Install the package** and publish its config and migrations ([Installation](#installation)).
 3. **Fill the four env keys** — `ZSSO_SERVER_URL`, `ZSSO_CLIENT_ID`, `ZSSO_CLIENT_SECRET`, `ZSSO_APP_SLUG`
    ([Configuration](#configuration)).
-4. **Bind `ProvisionsSsoUser`** — the one class the app writes itself ([Logging in](#logging-in)).
+4. **Bind `ProvisionsSsoUser`** — the one class the app writes itself ([Logging in](#logging-in)) — and
+   `SyncsSsoUser` on the same class, so zSSO's changes reach the app between logins
+   ([Keeping users in sync](#keeping-users-in-sync)).
 5. **Point the app's login at `zsso.redirect`**, and its logout at `zsso.logout`
    ([From a SPA](#from-a-spa)).
 6. **Put `zsso.silent` on the routes a visitor may land on** ([Silent login](#silent-login)).
@@ -449,6 +451,67 @@ De-duplication is the `zsso_webhook_receipts` table (`php artisan vendor:publish
 keyed by the envelope id. A handler that throws gives the id back before the `500` reaches the sender, so
 the retry that follows is processed rather than answered as a duplicate.
 
+## Keeping users in sync
+
+zSSO owns a user's profile, e-mail address and its verification. A login mirrors them through
+`ProvisionsSsoUser`; between logins zSSO announces every change with the webhook `zsso.user.updated`,
+sent only to the apps the user has signed in to:
+
+```json
+{ "type": "zsso.user.updated", "app": "zsso",
+  "data": { "sub": "0192…", "user": { "email": "jana@example.cz", "email_verified": false, "name": "…" } } }
+```
+
+`data.user` is the userinfo shape (C-3) filtered by the scopes the app's last token carried, at most
+`profile` and `email`. A changed address goes out straight away, unverified, and again once the user has
+verified it.
+
+Bind `SyncsSsoUser` — usually on the provisioner, so a login and a webhook mirror the same way — and the
+package registers the handler itself once every provider has booted:
+
+```php
+$this->app->bind(ProvisionsSsoUser::class, ProvisionUser::class);
+$this->app->bind(SyncsSsoUser::class, ProvisionUser::class);
+```
+
+```php
+public function sync(SsoUser $user, CarbonInterface $asOf): void
+{
+    $local = User::query()->where('sso_id', $user->sub)->first();
+
+    if ($local === null || $local->sso_synced_at?->greaterThan($asOf)) {
+        return; // never create a user from a webhook; skip a change older than the last one applied
+    }
+
+    // mirror the fields, set sso_synced_at = $asOf, save
+}
+```
+
+Only an envelope whose `app` is `zsso.server_slug` (`zsso` by default, `ZSSO_SERVER_SLUG`) is handed on;
+the receiver already checks the envelope came from the app whose token carries it. An app that binds
+nothing answers the webhook `202`, and the user's next login catches it up.
+
+A key the payload leaves out keeps its local value. The `email` scope carries the address and
+`email_verified` together, so an app takes both or neither.
+
+### When the address is already taken
+
+zSSO may hand a linked user an address a second local row already holds — typically an account an admin
+created for the same person before they ever signed in. `Support\LocalUserMerger` folds that row into the
+user: every foreign key that references the users table (plus the `table.column` pairs the app names for
+references it keeps without one) is moved over, a row that would break a unique index stays behind and is
+deleted or nulled as its foreign key's `ON DELETE` says, and the merged row is deleted (force-deleted
+under `SoftDeletes`).
+
+```php
+app(LocalUserMerger::class)->merge($holder, $user, ['model_logs.user_id']);
+```
+
+Merge only when the row is the same person beyond doubt: zSSO reports the address verified and the row
+has never been linked to a zSSO account. Anything else (an unverified address, a row linked to another
+subject) should keep the user's old address and be logged; a verification webhook follows, so an
+unverified clash resolves itself once the user verifies.
+
 ## The Socialite driver
 
 The routes above are built on a Socialite driver the package registers, which an app can also drive itself:
@@ -500,7 +563,7 @@ the part of the package that speaks it.
 | C-4 | the app list — `GET /api/apps` | `AppDirectory`: a slug's `integration_url` and `webhook_url`, and the `aud` → slug lookup a receiver names its caller with |
 | C-5 | the SkautIS session endpoints | `Zsso::skautis($user)` and `SkautisSessionData` |
 | C-6 | app-to-app calls | `Zsso::integration($slug)` outbound, `zsso.integration` + `IntegrationContext` inbound |
-| C-7 | the webhook envelope | `Zsso::webhook()` / `WebhookEnvelope` outbound, `Zsso::onWebhook()` inbound |
+| C-7 | the webhook envelope | `Zsso::webhook()` / `WebhookEnvelope` outbound, `Zsso::onWebhook()` inbound; `zsso.user.updated` → `SyncsSsoUser` |
 | C-8 | the user export/import format | not the package's business — it is what each app's `<app>:export-users` writes for the server's `zsso:import-users` |
 
 ## Development

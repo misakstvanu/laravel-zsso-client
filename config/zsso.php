@@ -35,6 +35,13 @@ return [
     'app_slug' => env('ZSSO_APP_SLUG'),
 
     /*
+     * The server's own slug, the `app` of the webhooks zSSO sends itself
+     * (`zsso.session.logout`, `zsso.user.updated`). A `zsso.user.updated`
+     * from any other sender is ignored.
+     */
+    'server_slug' => env('ZSSO_SERVER_SLUG', 'zsso'),
+
+    /*
      * Scopes requested on login, space separated (contract C-2).
      */
     'scopes' => env('ZSSO_SCOPES', 'profile email'),
